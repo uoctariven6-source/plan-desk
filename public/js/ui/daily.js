@@ -1,11 +1,13 @@
 // ui/daily.js — 일간 타임테이블 (05:00–24:00 타임 그리드 · 드래그 이동/크기조절 · 현재 시간선 · 사이드 패널)
 import { getState, commit, ui, undo } from '../store.js';
 import { icon } from '../icons.js';
-import { blocksOnDate, completion } from '../core/scheduler.js';
+import { blocksOnDate, completion, courseProgress } from '../core/scheduler.js';
 import { toMinutes, toHHMM, formatKoreanDate, formatDuration, todayKey, ddayLabel, daysBetween } from '../core/dates.js';
-import { toast, ringSVG, animateRings, esc } from './widgets.js';
+import { toast, ringSVG, animateRings, esc, paintColorFilter } from './widgets.js';
 import { shiftDate, goToday, go } from './nav.js';
 import { openBlockEditor } from './editors.js';
+import { openScheduleInput } from './schedule-input.js';
+import { blockColor, timelineSegments, paletteName } from '../schedule-parser.js';
 import {
   subscribeTimer, getTimer, RING_C, toggle as timerToggle, reset as timerReset,
   setMode as timerSetMode, setCustomMinutes, attachBlock, minutesFor, fmt as fmtTimer, progress as timerProgress,
@@ -74,6 +76,7 @@ function decorateBlocks(blocks, dayStart, dayEnd) {
 function blockHTML(item, idx, dayStart, dayEnd, catMap, fallbackCat) {
   const b = item.b;
   const cat = catMap.get(b.categoryId) || fallbackCat;
+  const color = blockColor(b, cat);
   const s = item.s, e = item.e;
   const top = ((Math.max(s, dayStart) - dayStart) / 60) * HOUR_H;
   const bottom = ((Math.min(e, dayEnd) - dayStart) / 60) * HOUR_H;
@@ -82,8 +85,9 @@ function blockHTML(item, idx, dayStart, dayEnd, catMap, fallbackCat) {
   const sizeCls = height < 34 ? 'is-xs' : height < 56 ? 'is-sm' : '';
   const laneW = 100 / item.lanes;
   const left = item.lane * laneW;
-  return `<div class="block ${b.done ? 'is-done' : ''} ${sizeCls}" data-id="${esc(b.id)}" tabindex="0" role="button"
-    style="top:${(top + 1).toFixed(1)}px;height:${height.toFixed(1)}px;--c:${esc(cat.color)};left:${left}%;width:calc(${laneW}% - 6px);--i:${idx}"
+  const fresh = ui.freshIds && ui.freshIds.has(b.id) ? 'is-fresh' : '';
+  return `<div class="block ${b.done ? 'is-done' : ''} ${sizeCls} ${fresh}" data-id="${esc(b.id)}" data-color="${esc(color.toLowerCase())}" tabindex="0" role="button"
+    style="top:${(top + 1).toFixed(1)}px;height:${height.toFixed(1)}px;--c:${esc(color)};left:${left}%;width:calc(${laneW}% - 6px);--i:${idx}"
     aria-label="${esc(b.title)} ${b.start}에서 ${b.end}까지">
     <span class="block-bar"></span>
     <div class="block-main">
@@ -100,6 +104,65 @@ function blockHTML(item, idx, dayStart, dayEnd, catMap, fallbackCat) {
     </div>
     ${height >= 34 ? '<span class="block-resize" data-resize aria-hidden="true"></span>' : ''}
   </div>`;
+}
+
+function dayVisualHTML(st, blocks, catMap, fallbackCat, isToday) {
+  const segs = timelineSegments(blocks, catMap, fallbackCat);
+  const segHTML = segs.map((s) => `<span class="tl-seg" role="button" tabindex="0" data-tl-id="${esc(s.id)}" data-tip="${esc(`${s.start} – ${s.end} · ${s.title}`)}" style="left:${s.left.toFixed(3)}%;width:${Math.max(0.25, s.width).toFixed(3)}%;--c:${esc(s.color)}" aria-label="${esc(`${s.start} ${s.title}`)}"></span>`).join('');
+  let nowHTML = '';
+  if (isToday) {
+    const now = new Date();
+    const p = ((now.getHours() * 60 + now.getMinutes()) / 1440) * 100;
+    nowHTML = `<span class="tl-now" style="left:${p.toFixed(3)}%" aria-hidden="true"></span>`;
+  }
+
+  const legend = new Map();
+  for (const b of blocks) {
+    const c = blockColor(b, catMap.get(b.categoryId) || fallbackCat).toLowerCase();
+    if (!legend.has(c)) legend.set(c, { color: c, count: 0, label: '' });
+    const e = legend.get(c);
+    e.count += 1;
+    if (!e.label) {
+      const cat = st.categories.find((x) => String(x.color).toLowerCase() === c);
+      e.label = cat ? cat.name : paletteName(c);
+    }
+  }
+  const legendHTML = legend.size
+    ? `<div class="legend-strip" id="dayLegend" aria-label="색상 범례 · 클릭해 강조">${[...legend.values()].map((e) => `<button class="legend-chip" type="button" data-legend="${esc(e.color)}" style="--c:${esc(e.color)}" aria-pressed="false"><i></i><span>${esc(e.label)}</span><em>${e.count}</em></button>`).join('')}</div>`
+    : '<span class="legend-empty">색깔 블록이 생기면 여기에 범례가 표시됩니다</span>';
+
+  let lectureChip = '';
+  if (st.courses.length) {
+    let done = 0, total = 0;
+    for (const c of st.courses) { const p = courseProgress(c, st.blocks); done += p.done; total += p.total; }
+    lectureChip = `<button class="lecture-quick" type="button" data-act="go-lecture" title="인강 시간표 관리">${icon('playCircle', 14)}<span>인강</span><strong>${done}/${total}강</strong></button>`;
+  }
+
+  return `<div class="day-visual reveal" style="--i:1">
+    <div class="tl-wrap" id="dayTimeline">
+      <div class="tl-bar tl-bar-lg" id="dayTlBar">${segHTML}${nowHTML}</div>
+      <div class="tl-ticks" aria-hidden="true"><span style="left:0">00</span><span style="left:25%">06</span><span style="left:50%">12</span><span style="left:75%">18</span><span style="left:100%">24</span></div>
+      <div class="tl-tip" id="dayTlTip" hidden></div>
+    </div>
+    <div class="day-visual-foot">${legendHTML}<span class="spacer"></span>${lectureChip}</div>
+  </div>`;
+}
+
+function panelCourses(st) {
+  if (!st.courses.length) return '';
+  const items = st.courses.slice(0, 4).map((c) => {
+    const p = courseProgress(c, st.blocks);
+    const color = c.color || '#4C6584';
+    return `<button class="side-course" type="button" data-act="go-lecture" style="--c:${esc(color)}">
+      <span class="sc-bar"></span>
+      <span class="sc-main"><span class="sc-title">${esc(c.title)}</span><span class="sc-meta">${p.done} / ${p.total}강 · ${p.pct}%</span></span>
+      <span class="sc-track"><i style="width:${p.pct}%"></i></span>
+    </button>`;
+  }).join('');
+  return `<section class="panel panel-courses reveal" style="--i:4">
+    <div class="panel-head"><span class="overline">LECTURES</span><button class="link-btn" type="button" data-act="go-lecture">인강 시간표 ${icon('arrowRight', 12)}</button></div>
+    <div class="side-course-list">${items}</div>
+  </section>`;
 }
 
 function panelProgress(st, date, comp, totalMin, focusMin) {
@@ -234,6 +297,7 @@ export function renderDaily(root) {
               <div class="progress-mini-top"><span>완료율</span><strong>${comp.pct}%</strong></div>
               <div class="bar bar-thin"><span style="width:${comp.pct}%"></span></div>
             </div>
+            <button class="btn btn-input" type="button" data-act="open-input">${icon('wand', 15)} 일과 입력</button>
             <button class="btn btn-primary btn-sm" type="button" data-act="add-block">${icon('plus', 15)} 새 일정</button>
             <div class="day-nav">
               <button class="icon-btn" type="button" data-act="prev-day" aria-label="이전 날">${icon('chevLeft', 18)}</button>
@@ -242,7 +306,8 @@ export function renderDaily(root) {
             </div>
           </div>
         </div>
-        <div class="timetable-wrap reveal" style="--i:1" id="ttWrap">
+        ${dayVisualHTML(st, blocks, catMap, fallbackCat, isToday)}
+        <div class="timetable-wrap reveal" style="--i:2" id="ttWrap">
           <div class="timetable" id="timetable" style="height:${hours * HOUR_H + 1}px">
             <div class="tt-lines">${lines}</div>
             <div class="tt-blocks" id="ttBlocks">${blocksHTML || '<div class="tt-empty-hint"><span>비어 있는 하루입니다</span><span>시간을 눌러 첫 일정을 추가해 보세요</span></div>'}${nowHTML}</div>
@@ -251,6 +316,7 @@ export function renderDaily(root) {
       </div>
       <aside class="daily-side">
         ${panelProgress(st, date, comp, totalMin, focusMin)}
+        ${panelCourses(st)}
         ${panelTimer(st, date)}
         ${panelDday(st)}
       </aside>
@@ -271,6 +337,11 @@ export function renderDaily(root) {
   updateTimerDom(getTimer());
 
   animateRings(root);
+  paintColorFilter(root, ui.colorFilter, '.block');
+
+  if (ui.freshIds) {
+    setTimeout(() => { ui.freshIds = null; }, 2200);
+  }
 
   // 타임테이블 스크롤: 같은 날짜의 상태 변경이면 이전 스크롤 위치 유지, 아니면 현재 시각 근처(또는 07시)로
   const wrap = root.querySelector('#ttWrap');
@@ -305,6 +376,8 @@ function bindDaily(root, { date, dayStart, dayEnd }) {
       if (act === 'prev-day') { shiftDate(-1); return; }
       if (act === 'next-day') { shiftDate(1); return; }
       if (act === 'today') { goToday(); return; }
+      if (act === 'open-input') { openScheduleInput({ mode: 'daily', date }); return; }
+      if (act === 'go-lecture') { go('manage', { manageTab: 'lecture' }); return; }
       if (act === 'add-block') { openBlockEditor({ date, start: '09:00', end: '10:00' }); return; }
       if (act === 'manage-dday') { go('manage', { manageTab: 'dday' }); return; }
       if (act === 'toggle') {
@@ -316,6 +389,26 @@ function bindDaily(root, { date, dayStart, dayEnd }) {
         commit((d) => { const t = d.blocks.find((b) => b.id === id); if (t) { t.done = !t.done; t.updatedAt = new Date().toISOString(); } }, { label: tDoneLabel(!cur.done), delay: 200 });
         return;
       }
+    }
+    // 색상 범례 필터
+    const lg = e.target.closest('[data-legend]');
+    if (lg) {
+      const c = lg.dataset.legend;
+      ui.colorFilter = String(ui.colorFilter || '').toLowerCase() === String(c).toLowerCase() ? null : c;
+      paintColorFilter(root, ui.colorFilter, '.block');
+      return;
+    }
+    // 24시간 타임라인 조각 클릭 → 해당 블록으로 스크롤 + 강조
+    const tlSeg = e.target.closest('.tl-seg');
+    if (tlSeg) {
+      const id = tlSeg.dataset.tlId;
+      const blkEl = root.querySelector(`.block[data-id="${CSS.escape(id)}"]`);
+      if (blkEl) {
+        blkEl.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        blkEl.classList.remove('is-flash'); void blkEl.offsetWidth; blkEl.classList.add('is-flash');
+        setTimeout(() => blkEl.classList.remove('is-flash'), 1300);
+      }
+      return;
     }
     const addBtn = e.target.closest('[data-add]');
     if (addBtn) {
@@ -354,6 +447,41 @@ function bindDaily(root, { date, dayStart, dayEnd }) {
   // 타이머 컨트롤
   const custom = root.querySelector('#timerCustom');
   if (custom) custom.addEventListener('change', () => { setCustomMinutes(custom.value); });
+
+  // 24시간 타임라인 호버 · 탭 툴팁
+  const tlWrap = root.querySelector('#dayTimeline');
+  if (tlWrap) {
+    const tip = tlWrap.querySelector('#dayTlTip');
+    const showTip = (seg) => {
+      if (!tip || !seg) return;
+      const wrapRect = tlWrap.getBoundingClientRect();
+      const segRect = seg.getBoundingClientRect();
+      const x = segRect.left + segRect.width / 2 - wrapRect.left;
+      tip.textContent = seg.dataset.tip || '';
+      tip.hidden = false;
+      const half = (tip.offsetWidth || 120) / 2;
+      tip.style.left = `${Math.max(half, Math.min(wrapRect.width - half, x))}px`;
+    };
+    const hideTip = () => { if (tip) tip.hidden = true; };
+    tlWrap.addEventListener('pointermove', (e) => {
+      const seg = e.target.closest('.tl-seg');
+      if (seg) showTip(seg); else hideTip();
+    });
+    tlWrap.addEventListener('pointerleave', hideTip);
+    tlWrap.addEventListener('focusin', (e) => {
+      const seg = e.target.closest('.tl-seg');
+      if (seg) { showTip(seg); seg.classList.add('is-active'); }
+    });
+    tlWrap.addEventListener('focusout', (e) => {
+      const seg = e.target.closest('.tl-seg');
+      if (seg) seg.classList.remove('is-active');
+      hideTip();
+    });
+    tlWrap.addEventListener('keydown', (e) => {
+      if ((e.key === 'Enter' || e.key === ' ') && e.target.closest('.tl-seg')) { e.preventDefault(); e.target.closest('.tl-seg').click(); }
+    });
+  }
+
   const sel = root.querySelector('#timerBlockSel');
   if (sel) sel.addEventListener('change', () => { attachBlock(sel.value); });
 

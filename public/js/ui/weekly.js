@@ -1,11 +1,13 @@
 // ui/weekly.js — 주간 보드 (월~일 7열 · 일별 완료율 막대 · 드래그로 다른 날로 이동 · 날짜 눌러 일간 보기)
 import { getState, commit, ui, undo } from '../store.js';
 import { icon } from '../icons.js';
-import { completion, blocksOnDate } from '../core/scheduler.js';
+import { completion, blocksOnDate, courseProgress } from '../core/scheduler.js';
 import { toMinutes, weekDates, WEEKDAY_KO, todayKey, addDays, formatKoreanDate, formatDuration, parseKey } from '../core/dates.js';
-import { toast, animateRings, esc } from './widgets.js';
-import { goDate, goToday, shiftDate } from './nav.js';
+import { toast, animateRings, esc, paintColorFilter } from './widgets.js';
+import { goDate, goToday, shiftDate, go } from './nav.js';
 import { openBlockEditor } from './editors.js';
+import { openScheduleInput } from './schedule-input.js';
+import { blockColor, timelineSegments, paletteName } from '../schedule-parser.js';
 
 export function renderWeekly(root) {
   const st = getState();
@@ -20,15 +22,41 @@ export function renderWeekly(root) {
   const rangeLabel = `${first.getFullYear()}년 ${first.getMonth() + 1}월 ${first.getDate()}일 – ${last.getMonth() + 1}월 ${last.getDate()}일`;
   const weekNo = (() => { const d = parseKey(dates[3]); const t = new Date(d.getFullYear(), 0, 1); return Math.ceil((((d - t) / 86400000) + t.getDay() + 1) / 7); })();
 
+  const legend = new Map();
+  for (const b of st.blocks) {
+    if (!dates.includes(b.date)) continue;
+    const c = blockColor(b, catMap.get(b.categoryId) || fallbackCat).toLowerCase();
+    if (!legend.has(c)) legend.set(c, { color: c, count: 0, label: '' });
+    const e = legend.get(c); e.count += 1;
+    if (!e.label) {
+      const cat = st.categories.find((x) => String(x.color).toLowerCase() === c);
+      e.label = cat ? cat.name : paletteName(c);
+    }
+  }
+  const legendHTML = legend.size
+    ? `<div class="legend-strip week-legend reveal" style="--i:1" id="weekLegend" aria-label="색상 범례 · 클릭해 강조">${[...legend.values()].map((e) => `<button class="legend-chip" type="button" data-legend="${esc(e.color)}" style="--c:${esc(e.color)}" aria-pressed="false"><i></i><span>${esc(e.label)}</span><em>${e.count}</em></button>`).join('')}</div>`
+    : '';
+
+  let lectureChip = '';
+  if (st.courses.length) {
+    let done = 0, total = 0;
+    for (const c of st.courses) { const p = courseProgress(c, st.blocks); done += p.done; total += p.total; }
+    lectureChip = `<button class="lecture-quick" type="button" data-act="go-lecture" title="인강 시간표 관리">${icon('playCircle', 14)}<span>인강</span><strong>${done}/${total}강</strong></button>`;
+  }
+
   const cols = dates.map((k, di) => {
     const d = parseKey(k);
     const isToday = k === today;
     const blocks = blocksOnDate(st.blocks, k);
     const c = completion(st.blocks, [k]);
     const mins = blocks.reduce((s, b) => s + Math.max(0, toMinutes(b.end) - toMinutes(b.start)), 0);
-    const items = blocks.length ? blocks.map((b) => {
+    const segs = timelineSegments(blocks, catMap, fallbackCat);
+    const miniBar = `<div class="wc-timeline" aria-hidden="true">${segs.map((s) => `<span class="wct-seg" style="left:${s.left.toFixed(3)}%;width:${Math.max(0.6, s.width).toFixed(3)}%;--c:${esc(s.color)}"></span>`).join('')}</div>`;
+    const items = blocks.length ? blocks.map((b, bi) => {
       const cat = catMap.get(b.categoryId) || fallbackCat;
-      return `<div class="week-block ${b.done ? 'is-done' : ''}" draggable="true" data-id="${esc(b.id)}" style="--c:${esc(cat.color)}" tabindex="0" role="button" aria-label="${esc(b.title)} ${b.start}">
+      const color = blockColor(b, cat);
+      const fresh = ui.freshIds && ui.freshIds.has(b.id) ? 'is-fresh' : '';
+      return `<div class="week-block ${b.done ? 'is-done' : ''} ${fresh}" draggable="true" data-id="${esc(b.id)}" data-color="${esc(color.toLowerCase())}" style="--c:${esc(color)};--i2:${bi}" tabindex="0" role="button" aria-label="${esc(b.title)} ${b.start}">
         <span class="wb-bar"></span>
         <div class="wb-main">
           <span class="wb-time">${b.start} – ${b.end}</span>
@@ -44,6 +72,7 @@ export function renderWeekly(root) {
       <button class="week-col-head" type="button" data-act="open-day" data-date="${k}" title="${formatKoreanDate(k)} 타임테이블 열기">
         <div class="wc-top"><span class="wc-day">${WEEKDAY_KO[di]}</span><span class="wc-date">${d.getDate()}</span></div>
         <div class="wc-meta"><span class="wc-pct">${c.pct}%</span><span class="wc-count">${c.done}/${c.total}</span></div>
+        ${miniBar}
         <div class="bar bar-thin"><span style="width:${c.pct}%"></span></div>
       </button>
       <div class="week-col-body" data-drop="${k}">
@@ -63,6 +92,8 @@ export function renderWeekly(root) {
         <div class="page-sub">${first.getFullYear()}년 ${weekNo}주차 · 일정 ${week.total}개 · 완료 ${week.done}개 · ${formatDuration(weekMin)} 예정</div>
       </div>
       <div class="page-head-right">
+        <button class="btn btn-input" type="button" data-act="open-input">${icon('wand', 15)} 일과 입력</button>
+        ${lectureChip}
         <div class="progress-mini progress-mini-wide">
           <div class="progress-mini-top"><span>주간 완료율</span><strong>${week.pct}%</strong></div>
           <div class="bar bar-thin"><span style="width:${week.pct}%"></span></div>
@@ -74,10 +105,15 @@ export function renderWeekly(root) {
         </div>
       </div>
     </div>
-    <div class="week-grid reveal" style="--i:1" id="weekGrid">${cols}</div>
+    ${legendHTML}
+    <div class="week-grid reveal" style="--i:2" id="weekGrid">${cols}</div>
   </section>`;
 
   animateRings(root);
+  paintColorFilter(root, ui.colorFilter, '.week-block');
+  if (ui.freshIds) {
+    setTimeout(() => { ui.freshIds = null; }, 2200);
+  }
   bindWeekly(root);
 }
 
@@ -91,6 +127,8 @@ function bindWeekly(root) {
       if (act === 'prev-week') { shiftDate(-7); return; }
       if (act === 'next-week') { shiftDate(7); return; }
       if (act === 'this-week') { goToday(); return; }
+      if (act === 'open-input') { openScheduleInput({ mode: 'weekly', date: ui.date }); return; }
+      if (act === 'go-lecture') { go('manage', { manageTab: 'lecture' }); return; }
       if (act === 'open-day') { goDate('today', actEl.dataset.date); return; }
       if (act === 'add-day') { openBlockEditor({ date: actEl.dataset.date, start: '09:00', end: '10:00' }); return; }
       if (act === 'toggle') {
@@ -102,6 +140,13 @@ function bindWeekly(root) {
         commit((d) => { const t = d.blocks.find((b) => b.id === id); if (t) { t.done = !t.done; t.updatedAt = new Date().toISOString(); } }, { label: cur.done ? '완료 해제' : '일정 완료', delay: 200 });
         return;
       }
+    }
+    const lg = e.target.closest('[data-legend]');
+    if (lg) {
+      const c = lg.dataset.legend;
+      ui.colorFilter = String(ui.colorFilter || '').toLowerCase() === String(c).toLowerCase() ? null : c;
+      paintColorFilter(root, ui.colorFilter, '.week-block');
+      return;
     }
     const wb = e.target.closest('.week-block');
     if (wb && !e.target.closest('[data-act]')) {

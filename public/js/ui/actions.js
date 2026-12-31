@@ -2,7 +2,7 @@
 import { getState, commit, replaceState, setVersion, exportEnvelope, ui } from '../store.js';
 import { autoSchedule, applyRecurrences } from '../core/scheduler.js';
 import { buildICS } from '../core/ics.js';
-import { addDays, todayKey } from '../core/dates.js';
+import { addDays, todayKey, daysBetween } from '../core/dates.js';
 import { api } from '../api.js';
 import { toast, uid } from './widgets.js';
 
@@ -68,7 +68,19 @@ export function applyRecurrenceRange(days = 28) {
   const st = getState();
   if (!st.recurrences.length) { toast('먼저 반복 일정 규칙을 추가해 주세요.'); return null; }
   const from = todayKey();
-  const to = addDays(from, days - 1);
+  // 종료 날짜 · 총 횟수(간격 반영)를 고려해 펼칠 범위를 정한다 (기본 28일)
+  let horizon = days;
+  for (const r of st.recurrences) {
+    if (!r || r.active === false) continue;
+    if (r.endDate) horizon = Math.max(horizon, daysBetween(from, r.endDate) + 1);
+    if (r.count) {
+      const interval = Math.max(1, Number(r.interval) || 1);
+      const per = r.rule === 'daily' ? 1 : r.rule === 'monthly' ? 31 : 7;
+      horizon = Math.max(horizon, Math.min(400, r.count * interval * per));
+    }
+  }
+  horizon = Math.max(days, Math.min(400, horizon));
+  const to = addDays(from, horizon - 1);
   const result = applyRecurrences(st.recurrences, st.blocks, from, to);
   if (result.blocks.length) {
     const used = new Set(st.blocks.map((b) => b.id));

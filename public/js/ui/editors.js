@@ -6,12 +6,41 @@ import { toMinutes, formatKoreanDate, formatDuration } from '../core/dates.js';
 import { go, goDate, setManageTab } from './nav.js';
 import { exportJSON, exportICS, importJSONFile, printView, runAutoSchedule } from './actions.js';
 import { toggle as timerToggle, reset as timerReset, getTimer } from './timer.js';
+import { PALETTE } from '../schedule-parser.js';
+import { openScheduleInput } from './schedule-input.js';
+
+function colorPickerHTML(selected) {
+  const cur = String(selected || '').toLowerCase();
+  return `<div class="color-picker" id="colorPicker" role="group" aria-label="색상">
+    <label class="sw-radio" title="분류 색 따르기">
+      <input type="radio" name="color" value="" class="visually-hidden" ${cur ? '' : 'checked'}>
+      <span class="swatch swatch-auto">자동</span>
+    </label>
+    ${PALETTE.map((p) => `<label class="sw-radio" title="${esc(p.name)}">
+      <input type="radio" name="color" value="${p.hex}" class="visually-hidden" ${cur === p.hex.toLowerCase() ? 'checked' : ''}>
+      <span class="swatch" style="--c:${p.hex}" aria-label="${esc(p.name)}"></span>
+    </label>`).join('')}
+  </div>`;
+}
+
+function scopePickerHTML(block) {
+  return `<div class="field scope-field">
+    <span class="field-label">반복 일정 수정 · 삭제 범위</span>
+    <div class="scope-picker" role="radiogroup" aria-label="반복 일정 범위">
+      <label class="scope-opt"><input type="radio" name="scope" value="one" checked><span>이 일정만</span></label>
+      <label class="scope-opt"><input type="radio" name="scope" value="all"><span>전체 반복</span></label>
+    </div>
+    <p class="form-hint">이 일정만: 이 회차만 바꾸거나 건너뜁니다. 전체 반복: 같은 반복 규칙의 모든 회차에 적용합니다.</p>
+  </div>`;
+}
 
 // ───────────────────────── 일정 편집 드로어 ─────────────────────────
 export function openBlockEditor({ block = null, date = ui.date, start = '09:00', end = '10:00' } = {}) {
   const st = getState();
   const editing = !!block;
+  const hasRec = editing && !!block.recurrenceId;
   const b = block || { id: null, title: '', date, start, end, note: '', categoryId: st.categories[0].id, done: false };
+  const bColor = block ? (block.color || '') : '';
 
   const catChips = st.categories.map((c) => `
     <label class="cat-chip">
@@ -59,6 +88,11 @@ export function openBlockEditor({ block = null, date = ui.date, start = '09:00',
         <span class="field-label">분류</span>
         <div class="cat-picker" id="catPicker">${catChips}</div>
       </div>
+      <div class="field">
+        <span class="field-label">색상</span>
+        ${colorPickerHTML(block ? bColor : '')}
+      </div>
+      ${hasRec ? scopePickerHTML(block) : ''}
       <label class="field">
         <span class="field-label">메모</span>
         <textarea name="note" class="input textarea" rows="3" maxlength="400" placeholder="선택 사항">${esc(b.note || '')}</textarea>
@@ -70,7 +104,7 @@ export function openBlockEditor({ block = null, date = ui.date, start = '09:00',
       </label>
       <p class="form-error" id="blockError" role="alert"></p>
       <footer class="drawer-foot">
-        ${editing ? `<button type="button" class="btn btn-danger-quiet" id="deleteBlock">${icon('trash', 15)} 삭제</button>` : ''}
+        ${editing ? `<button type="button" class="btn btn-danger-quiet" id="deleteBlock">${icon('trash', 15)} <span id="deleteBlockLabel">${hasRec ? '이 일정만 삭제' : '삭제'}</span></button>` : ''}
         <span class="spacer"></span>
         <button type="button" class="btn btn-quiet" data-overlay-close>취소</button>
         <button type="submit" class="btn btn-primary">${editing ? '변경 저장' : '일정 추가'}</button>
@@ -104,30 +138,76 @@ export function openBlockEditor({ block = null, date = ui.date, start = '09:00',
     if (!Number.isFinite(s) || !Number.isFinite(en)) { errEl.textContent = '시작·종료 시간을 입력해 주세요.'; return; }
     if (en <= s) { errEl.textContent = '종료 시간은 시작 시간보다 늦어야 합니다.'; endEl.classList.add('shake'); return; }
     const categoryId = (form.querySelector('input[name="categoryId"]:checked') || {}).value || st.categories[0].id;
+    const colorV = (form.querySelector('input[name="color"]:checked') || {}).value || '';
+    const scope = hasRec ? ((form.querySelector('input[name="scope"]:checked') || {}).value || 'one') : 'one';
     const note = form.elements.note.value.trim();
     const done = form.elements.done.checked;
     const now = new Date().toISOString();
-    if (editing) {
+    if (editing && hasRec && scope === 'all') {
+      commit((d) => {
+        const rec = d.recurrences.find((r) => r.id === block.recurrenceId);
+        if (rec) {
+          rec.title = title; rec.start = sV; rec.end = eV; rec.categoryId = categoryId;
+          if (colorV) rec.color = colorV; else delete rec.color;
+        }
+        for (const t of d.blocks) {
+          if (t.recurrenceId !== block.recurrenceId) continue;
+          Object.assign(t, { title, start: sV, end: eV, categoryId, updatedAt: now });
+          if (colorV) t.color = colorV; else delete t.color;
+        }
+        const cur = d.blocks.find((x) => x.id === block.id);
+        if (cur) { cur.note = note; cur.done = done; }
+      }, { label: '반복 일정 전체 수정' });
+      toast('반복 일정 전체를 수정했습니다', { actionLabel: '되돌리기', onAction: () => { const l = undo(); if (l) toast(`되돌림 · ${l}`); } });
+    } else if (editing) {
       commit((d) => {
         const target = d.blocks.find((x) => x.id === block.id);
         if (!target) return;
         Object.assign(target, { title, date: dateV, start: sV, end: eV, categoryId, note, done, updatedAt: now });
+        if (colorV) target.color = colorV; else delete target.color;
       }, { label: '일정 수정' });
       toast('일정을 수정했습니다', { actionLabel: '되돌리기', onAction: () => { const l = undo(); if (l) toast(`되돌림 · ${l}`); } });
     } else {
       const nb = { id: uid('blk'), title, date: dateV, start: sV, end: eV, categoryId, note, done, createdAt: now, updatedAt: now };
+      if (colorV) nb.color = colorV;
       commit((d) => { d.blocks.push(nb); }, { label: '일정 추가' });
       toast(`${dateV.slice(5).replace('-', '/')} ${sV} 일정을 추가했습니다`, { actionLabel: '되돌리기', onAction: () => { const l = undo(); if (l) toast(`되돌림 · ${l}`); } });
     }
     ov.close();
   });
 
+  // 반복 일정 범위 라디오 → 삭제 버튼 문구 갱신
+  if (hasRec) {
+    const delLabel = ov.panel.querySelector('#deleteBlockLabel');
+    ov.panel.querySelectorAll('input[name="scope"]').forEach((r) => r.addEventListener('change', () => {
+      if (delLabel) delLabel.textContent = r.value === 'all' && r.checked ? '전체 반복 삭제' : '이 일정만 삭제';
+    }));
+  }
+
   const del = ov.panel.querySelector('#deleteBlock');
   if (del) {
     del.addEventListener('click', () => {
-      commit((d) => { d.blocks = d.blocks.filter((x) => x.id !== block.id); }, { label: '일정 삭제' });
-      ov.close();
-      toast('일정을 삭제했습니다', { actionLabel: '되돌리기', onAction: () => { const l = undo(); if (l) toast(`되돌림 · ${l}`); } });
+      const scope = hasRec ? ((form.querySelector('input[name="scope"]:checked') || {}).value || 'one') : 'one';
+      if (hasRec && scope === 'all') {
+        commit((d) => {
+          d.blocks = d.blocks.filter((x) => x.recurrenceId !== block.recurrenceId);
+          d.recurrences = d.recurrences.filter((r) => r.id !== block.recurrenceId);
+        }, { label: '반복 일정 전체 삭제' });
+        ov.close();
+        toast('반복 일정을 전체 삭제했습니다', { actionLabel: '되돌리기', onAction: () => { const l = undo(); if (l) toast(`되돌림 · ${l}`); } });
+      } else if (hasRec) {
+        commit((d) => {
+          d.blocks = d.blocks.filter((x) => x.id !== block.id);
+          const rec = d.recurrences.find((r) => r.id === block.recurrenceId);
+          if (rec) { const set = new Set(rec.exceptions || []); set.add(block.date); rec.exceptions = [...set].sort(); }
+        }, { label: '이 일정만 삭제' });
+        ov.close();
+        toast('이 회차만 삭제하고 다시 생기지 않게 건너뜁니다', { actionLabel: '되돌리기', onAction: () => { const l = undo(); if (l) toast(`되돌림 · ${l}`); } });
+      } else {
+        commit((d) => { d.blocks = d.blocks.filter((x) => x.id !== block.id); }, { label: '일정 삭제' });
+        ov.close();
+        toast('일정을 삭제했습니다', { actionLabel: '되돌리기', onAction: () => { const l = undo(); if (l) toast(`되돌림 · ${l}`); } });
+      }
     });
   }
   return ov;
@@ -304,6 +384,10 @@ export function openPalette() {
     { group: '이동', label: '월간 캘린더', hint: '한 달', ico: 'calendar', run: () => go('month') },
     { group: '이동', label: '목표 · 루틴 · 통계', hint: '관리', ico: 'sliders', run: () => go('manage') },
     { group: '명령', label: '스마트 자동 배치 실행', hint: '보관함의 할 일을 빈 시간에 배치', ico: 'bolt', run: () => { runAutoSchedule(); go('today'); } },
+    { group: '명령', label: '일과 입력 · 하루 일과', hint: '텍스트 → 색깔 타임테이블', ico: 'wand', run: () => openScheduleInput({ mode: 'daily', date: ui.date }) },
+    { group: '명령', label: '일과 입력 · 일주일 일과', hint: '요일별 자동 배치', ico: 'wand', run: () => openScheduleInput({ mode: 'weekly', date: ui.date }) },
+    { group: '명령', label: '월별 계획 입력', hint: '한 달 계획 · 목표', ico: 'wand', run: () => openScheduleInput({ mode: 'monthly', date: ui.date }) },
+    { group: '이동', label: '인강 시간표', hint: '관리 · 강좌 배치', ico: 'playCircle', run: () => go('manage', { manageTab: 'lecture' }) },
     { group: '명령', label: '새 일정 만들기', hint: ui.date, ico: 'plus', run: () => openBlockEditor({ date: ui.date, start: '09:00', end: '10:00' }) },
     { group: '명령', label: '새 할 일 추가', hint: '보관함', ico: 'inbox', run: () => { go('manage', { manageTab: 'inbox' }); setTimeout(() => { const el = document.getElementById('taskTitle'); if (el) el.focus(); }, 320); } },
     { group: '명령', label: '집중 타이머 시작 / 일시정지', hint: '포모도로', ico: 'play', run: () => timerToggle() },

@@ -33,6 +33,8 @@ export const ui = {
   animate: true,
   ready: false,
   online: true,
+  colorFilter: null,
+  freshIds: null,
 };
 
 export function initUiFromDate() {
@@ -264,5 +266,5 @@ export async function logout() {
 
 // 내보내기/가져오기 도우미
 export function exportEnvelope() {
-  return { app: 'plan-desk', version: '1.0.0', exportedAt: new Date().toISOString(), state };
+  return { app: 'plan-desk', version: '1.1.0', exportedAt: new Date().toISOString(), state };
 }

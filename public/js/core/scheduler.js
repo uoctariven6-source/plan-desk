@@ -1,5 +1,5 @@
 // core/scheduler.js — 스마트 자동 배치 · 반복 일정 확장 · 통계 (순수 함수, 서버/브라우저 공용)
-import { toMinutes, toHHMM, addDays, weekdayMon0, daysBetween, daysInMonth, parseKey } from './dates.js';
+import { toMinutes, toHHMM, addDays, weekdayMon0, daysBetween, daysInMonth, parseKey, weekStart } from './dates.js';
 
 const round5 = (n) => Math.round(n / 5) * 5;
 
@@ -100,30 +100,66 @@ export function autoSchedule(tasks, options = {}) {
   return { blocks, placed, skipped, remaining: intervals.map((iv) => ({ start: toHHMM(iv.start), end: toHHMM(iv.end) })) };
 }
 
-/** 반복 규칙이 fromKey..toKey(포함) 기간의 어떤 날짜에 해당하는지 */
+/**
+ * 반복 규칙이 fromKey..toKey(포함) 기간의 어떤 날짜에 해당하는지 (v1.1 확장).
+ * 지원: interval(간격) · weekdays(요일 다중) · startDate(기준일) · endDate(종료 날짜) · count(총 횟수) · exceptions(건너뛰기)
+ */
 export function expandRecurrence(rec, fromKey, toKey) {
   const out = [];
   if (!rec || toKey < fromKey) return out;
-  const total = daysBetween(fromKey, toKey);
+  const interval = Math.max(1, Math.min(99, Math.round(Number(rec.interval) || 1)));
+  const anchor = (typeof rec.startDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(rec.startDate))
+    ? rec.startDate
+    : (typeof rec.createdAt === 'string' && /^\d{4}-\d{2}-\d{2}/.test(rec.createdAt) ? rec.createdAt.slice(0, 10) : fromKey);
+  if (anchor > toKey) return out;
+  const endDate = typeof rec.endDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(rec.endDate) ? rec.endDate : null;
+  const count = Number.isFinite(Number(rec.count)) && Number(rec.count) > 0 ? Math.round(Number(rec.count)) : null;
+  const exceptions = new Set(Array.isArray(rec.exceptions) ? rec.exceptions : []);
+  const anchorWeek = weekStart(anchor);
+  const anchorY = Number(anchor.slice(0, 4)), anchorM = Number(anchor.slice(5, 7));
+  const weeklyDays = Array.isArray(rec.weekdays) && rec.weekdays.length
+    ? rec.weekdays.map(Number)
+    : [Number.isFinite(Number(rec.weekday)) ? Number(rec.weekday) : 0];
+  const total = Math.min(daysBetween(anchor, toKey), 3660);
+  let occurrences = 0;
   for (let i = 0; i <= total; i++) {
-    const k = addDays(fromKey, i);
+    const k = addDays(anchor, i);
+    if (endDate && k > endDate) break;
     const wd = weekdayMon0(k); // 0=월..6=일
-    const d = Number(k.slice(8, 10));
     let hit = false;
     switch (rec.rule) {
-      case 'daily': hit = true; break;
-      case 'weekdays': hit = wd <= 4; break;
-      case 'weekends': hit = wd >= 5; break;
-      case 'weekly': hit = wd === (Number(rec.weekday) || 0); break;
+      case 'daily':
+        hit = i % interval === 0;
+        break;
+      case 'weekdays':
+      case 'weekends':
+      case 'weekly': {
+        const weekIdx = Math.floor(daysBetween(anchorWeek, weekStart(k)) / 7);
+        if (weekIdx >= 0 && weekIdx % interval === 0) {
+          if (rec.rule === 'weekdays') hit = wd <= 4;
+          else if (rec.rule === 'weekends') hit = wd >= 5;
+          else hit = weeklyDays.includes(wd);
+        }
+        break;
+      }
       case 'monthly': {
         const y = Number(k.slice(0, 4)), m = Number(k.slice(5, 7));
-        const target = Math.min(Number(rec.dayOfMonth) || 1, daysInMonth(y, m));
-        hit = d === target;
+        const mdiff = (y - anchorY) * 12 + (m - anchorM);
+        if (mdiff >= 0 && mdiff % interval === 0) {
+          const target = Math.min(Math.max(1, Number(rec.dayOfMonth) || 1), daysInMonth(y, m));
+          hit = Number(k.slice(8, 10)) === target;
+        }
         break;
       }
       default: hit = false;
     }
-    if (hit) out.push(k);
+    if (!hit) continue;
+    if (exceptions.has(k)) continue;
+    if (count !== null) {
+      if (occurrences >= count) break;
+      occurrences += 1;
+    }
+    if (k >= fromKey) out.push(k);
   }
   return out;
 }
@@ -140,16 +176,93 @@ export function applyRecurrences(recurrences, existingBlocks, fromKey, toKey) {
       const key = `${rec.id}|${k}`;
       if (have.has(key)) { skipped += 1; continue; }
       have.add(key);
-      newBlocks.push({
+      const nb = {
         id: `rcr-${String(rec.id).slice(-6)}-${k.replace(/-/g, '')}`,
         date: k, start: rec.start, end: rec.end, title: rec.title, note: '',
         categoryId: rec.categoryId, done: false, recurrenceId: rec.id,
         createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
-      });
+      };
+      if (typeof rec.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(rec.color)) nb.color = rec.color;
+      newBlocks.push(nb);
     }
   }
   newBlocks.sort((a, b) => a.date.localeCompare(b.date) || a.start.localeCompare(b.start));
   return { blocks: newBlocks, skipped };
+}
+
+// ───────────────────────── 인강 시간표 (강좌 → 강의 블록) ─────────────────────────
+
+/** 강좌의 블록 목록 (강의 번호 순) */
+export function courseBlocks(course, blocks) {
+  return (blocks || []).filter((b) => b.courseId === course.id && b.lectureNo)
+    .sort((a, b) => (a.lectureNo || 0) - (b.lectureNo || 0) || a.date.localeCompare(b.date));
+}
+
+/** 진도율: 완료(done) 표시된 고유 강의 수 / 총 강수 */
+export function courseProgress(course, blocks) {
+  const doneSet = new Set();
+  for (const b of blocks || []) {
+    if (b.courseId === course.id && b.done && b.lectureNo) doneSet.add(b.lectureNo);
+  }
+  const total = Math.max(0, Number(course.totalLectures) || 0);
+  const done = Math.min(total, doneSet.size);
+  const pct = total ? Math.round((done / total) * 100) : 0;
+  return { done, total, pct };
+}
+
+/**
+ * 강좌의 1..N강을 수강 요일 · 시작 시간 · 시작 날짜 · 하루 1/2강 전략에 따라 블록으로 만든다.
+ * 이미 배치된 회차(같은 courseId + lectureNo)는 다시 만들지 않는다(완료 상태 보존).
+ * @returns {{blocks:Array, placed:number, remaining:number, lastDate:string|null}}
+ */
+export function scheduleCourse(course, existingBlocks = [], options = {}) {
+  const maxDays = Math.max(1, Math.min(2000, Number(options.maxDays) || 400));
+  const total = Math.max(0, Number(course.totalLectures) || 0);
+  const have = new Set();
+  for (const b of existingBlocks) {
+    if (b && b.courseId === course.id && b.lectureNo) have.add(Number(b.lectureNo));
+  }
+  const lectureInfo = new Map();
+  for (const l of course.lectures || []) lectureInfo.set(Number(l.no), l);
+  const weekdays = new Set(Array.isArray(course.weekdays) && course.weekdays.length ? course.weekdays.map(Number) : [0, 1, 2, 3, 4, 5, 6]);
+  const perDay = Number(course.perDay) === 2 ? 2 : 1;
+  const startMin = toMinutes(course.startTime);
+  if (!Number.isFinite(startMin) || startMin >= 1440) return { blocks: [], placed: 0, remaining: total, lastDate: null };
+  const startDate = /^\d{4}-\d{2}-\d{2}$/.test(String(course.startDate || '')) ? course.startDate : new Date().toISOString().slice(0, 10);
+  const baseDur = Math.max(5, Math.round(Number(course.minutes) || 50));
+  const idBase = `crs-${String(course.id).replace(/[^a-zA-Z0-9]/g, '').slice(-10)}`;
+  const blocks = [];
+  let n = 1;
+  let day = startDate;
+  let lastDate = null;
+  const now = new Date().toISOString();
+  for (let guard = 0; guard < maxDays && n <= total; guard++) {
+    if (weekdays.has(weekdayMon0(day))) {
+      let cursor = startMin;
+      for (let slot = 0; slot < perDay && n <= total; slot++) {
+        const info = lectureInfo.get(n);
+        const dur = Math.max(5, Math.round(Number(info && info.minutes) || baseDur));
+        const s = cursor;
+        const e = s + dur;
+        if (e > 1440) break; // 이 날은 자리가 부족해 다음 수강일로
+        cursor = e;
+        if (!have.has(n)) {
+          const title = info && info.title ? `${n}강 ${info.title}` : `${course.title} ${n}강`;
+          const nb = {
+            id: `${idBase}-${String(n).padStart(3, '0')}`,
+            date: day, start: toHHMM(s), end: toHHMM(e), title: title.slice(0, 120), note: '',
+            categoryId: course.categoryId, color: course.color, done: false,
+            courseId: course.id, lectureNo: n, createdAt: now, updatedAt: now,
+          };
+          blocks.push(nb);
+          lastDate = day;
+        }
+        n += 1;
+      }
+    }
+    day = addDays(day, 1);
+  }
+  return { blocks, placed: blocks.length, remaining: Math.max(0, total - (n - 1)), lastDate };
 }
 
 // ───────────────────────── 통계 ─────────────────────────

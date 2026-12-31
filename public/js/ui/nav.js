@@ -5,6 +5,7 @@ import { todayKey, parseKey } from '../core/dates.js';
 export function go(view, opts = {}) {
   if (opts.manageTab) ui.manageTab = opts.manageTab;
   if (opts.date) { ui.date = opts.date; ui.selectedDate = opts.date; ui.ttScroll = null; }
+  ui.colorFilter = null;
   const changed = ui.view !== view || !!opts.force;
   ui.view = view;
   ui.animate = true;
@@ -15,6 +16,7 @@ export function goDate(view, date) {
   ui.date = date;
   ui.selectedDate = date;
   ui.ttScroll = null;
+  ui.colorFilter = null;
   const d = parseKey(date);
   ui.monthY = d.getFullYear();
   ui.monthM = d.getMonth() + 1;
@@ -29,6 +31,7 @@ export function shiftDate(delta) {
   ui.date = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   ui.selectedDate = ui.date;
   ui.ttScroll = null;
+  ui.colorFilter = null;
   emit('date');
 }
 
@@ -36,6 +39,7 @@ export function goToday() {
   const k = todayKey();
   ui.date = k; ui.selectedDate = k;
   ui.ttScroll = null;
+  ui.colorFilter = null;
   const d = parseKey(k); ui.monthY = d.getFullYear(); ui.monthM = d.getMonth() + 1;
   ui.animate = true;
   emit('date');

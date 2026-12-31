@@ -1,5 +1,5 @@
 // sw.js — PLAN DESK 서비스 워커: 항상 네트워크 우선(최신 버전 보장), 아이콘만 가볍게 캐시
-const CACHE = 'plan-desk-icons-v1.0.0';
+const CACHE = 'plan-desk-icons-v1.1.0';
 const ICON_RE = /\/icons\/(icon|favicon)/;
 
 self.addEventListener('install', (event) => { self.skipWaiting(); });

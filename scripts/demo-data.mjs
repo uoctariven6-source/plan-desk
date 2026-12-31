@@ -1,7 +1,7 @@
 // 데모 데이터 (스크린샷·미리보기용) — 2026-12-31(목) 기준 이번 주
 import { defaultState } from '../lib/state.js';
 
-const CAT = { study: 'cat-study', focus: 'cat-focus', health: 'cat-health', personal: 'cat-personal', other: 'cat-other' };
+const CAT = { study: 'cat-study', focus: 'cat-focus', health: 'cat-health', personal: 'cat-personal', life: 'cat-life', work: 'cat-work', other: 'cat-other' };
 
 let seq = 0;
 const blk = (date, start, end, title, categoryId, done = false, extra = {}) => ({
@@ -23,7 +23,7 @@ export function buildDemoState(today = '2026-12-31') {
     blk(mon, '13:00', '14:30', '국어 문학 정리', CAT.study, true),
     blk(mon, '16:00', '17:00', '러닝 5km', CAT.health, true),
     blk(mon, '19:30', '21:00', '오답노트 정리', CAT.focus, true),
-    blk(mon, '21:30', '22:30', '독서 · 데미안', CAT.personal, false),
+    blk(mon, '21:30', '22:30', '독서 · 데미안', CAT.personal, false, { color: '#A65A48' }),
     // 화 12/29
     blk(tue, '07:00', '07:30', '기상 · 스트레칭', CAT.health, true),
     blk(tue, '08:00', '10:00', '수학 미적분 강의', CAT.study, true),
@@ -44,7 +44,7 @@ export function buildDemoState(today = '2026-12-31') {
     blk(thu, '07:00', '07:30', '기상 · 스트레칭', CAT.health, true),
     blk(thu, '08:00', '10:00', '수학 기출 12회 · 미적분', CAT.study, true, { note: '1~30번 시간 재기' }),
     blk(thu, '10:15', '11:45', '영어 지문 분석', CAT.study, true),
-    blk(thu, '12:15', '13:00', '점심 · 산책', CAT.personal, true),
+    blk(thu, '12:15', '13:00', '점심 · 산책', CAT.life, true),
     blk(thu, '13:30', '15:00', '국어 문학 정리', CAT.study, false),
     blk(thu, '15:30', '17:00', '물리 역학 문제 풀이', CAT.study, false),
     blk(thu, '18:00', '19:30', '학원 수업', CAT.study, false, { recurrenceId: 'rec-demo-1' }),
@@ -103,6 +103,25 @@ export function buildDemoState(today = '2026-12-31') {
     { id: 'fcs-demo-5', date: '2026-12-30', minutes: 25, label: '수학 기출 13회', at: '2026-12-30T09:00:00.000Z' },
     { id: 'fcs-demo-6', date: '2026-12-31', minutes: 25, label: '수학 기출 12회 · 미적분', at: '2026-12-31T09:00:00.000Z' },
     { id: 'fcs-demo-7', date: '2026-12-31', minutes: 25, label: '영어 지문 분석', at: '2026-12-31T11:00:00.000Z' },
+  ];
+
+  const now = '2026-12-20T09:00:00.000Z';
+  st.monthlyPlans = [
+    { id: 'mpl-demo-1', month: '2026-12', day: 1, endDay: null, recurring: true, kind: 'event', title: '월간 목표 점검', categoryId: CAT.focus, color: '#7A4A66', done: true, createdAt: now, updatedAt: now },
+    { id: 'mpl-demo-2', month: '2026-12', day: 5, endDay: null, recurring: false, kind: 'event', title: '1월 모의평가 접수', categoryId: CAT.study, color: '#4C6584', done: true, createdAt: now, updatedAt: now },
+    { id: 'mpl-demo-3', month: '2026-12', day: 10, endDay: 12, recurring: false, kind: 'event', title: '겨울방학 특강 집중', categoryId: CAT.work, color: '#3F7377', done: false, createdAt: now, updatedAt: now },
+    { id: 'mpl-demo-4', month: '2026-12', day: 16, endDay: null, recurring: false, kind: 'event', title: '생일 · 가족 저녁', categoryId: CAT.personal, color: '#A65A48', done: false, createdAt: now, updatedAt: now },
+    { id: 'mpl-demo-5', month: '2026-12', day: 25, endDay: null, recurring: false, kind: 'event', title: '겨울방학 계획 재정비', categoryId: CAT.life, color: '#A9793B', done: false, createdAt: now, updatedAt: now },
+    { id: 'mpl-demo-6', month: '2026-12', day: null, endDay: null, recurring: false, kind: 'goal', title: '수학 기출 1회독 끝내기', categoryId: CAT.study, color: '#4C6584', done: false, createdAt: now, updatedAt: now },
+    { id: 'mpl-demo-7', month: '2026-12', day: null, endDay: null, recurring: false, kind: 'goal', title: '영어 단어 1000개 외우기', categoryId: CAT.focus, color: '#7A4A66', done: false, createdAt: now, updatedAt: now },
+  ];
+
+  st.courses = [
+    {
+      id: 'crs-demo-1', title: '수학 기출의 미학', instructor: '시대인재 · 이동준', categoryId: CAT.study, color: '#4C6584',
+      totalLectures: 24, minutes: 55, url: 'https://example.com/lecture', weekdays: [0, 2, 4], startTime: '20:00',
+      startDate: '2027-01-04', perDay: 1, createdAt: now, updatedAt: now,
+    },
   ];
 
   st.settings.theme = 'light';

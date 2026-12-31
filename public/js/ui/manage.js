@@ -12,11 +12,13 @@ import {
 import { toast, ringSVG, animateRings, esc, uid, countUp, PRIORITY_LABEL } from './widgets.js';
 import { setManageTab } from './nav.js';
 import { runAutoSchedule, applyRecurrenceRange, autoDateTarget } from './actions.js';
+import { lectureHTML, bindLecture } from './lecture.js';
 
 const SUBTABS = [
   { id: 'inbox', label: '할 일 보관함', ico: 'inbox' },
   { id: 'auto', label: '자동 배치', ico: 'bolt' },
   { id: 'repeat', label: '반복 일정', ico: 'repeat' },
+  { id: 'lecture', label: '인강 시간표', ico: 'playCircle' },
   { id: 'routine', label: '루틴', ico: 'circleCheck' },
   { id: 'dday', label: 'D-DAY', ico: 'flag' },
   { id: 'stats', label: '통계', ico: 'chart' },
@@ -173,53 +175,92 @@ function autoHTML(st, last) {
 
 // ───────────────────────── 반복 일정 ─────────────────────────
 function recRuleText(r) {
-  if (r.rule === 'daily') return '매일';
-  if (r.rule === 'weekdays') return '평일 (월~금)';
-  if (r.rule === 'weekends') return '주말 (토·일)';
-  if (r.rule === 'weekly') return `매주 ${WEEKDAY_KO[r.weekday || 0]}요일`;
-  if (r.rule === 'monthly') return `매월 ${r.dayOfMonth || 1}일`;
-  return r.rule;
+  const n = Math.max(1, Number(r.interval) || 1);
+  let base = '';
+  if (r.rule === 'daily') base = n > 1 ? `${n}일마다` : '매일';
+  else if (r.rule === 'weekdays') base = n > 1 ? `${n}주마다 평일` : '평일 (월~금)';
+  else if (r.rule === 'weekends') base = n > 1 ? `${n}주마다 주말` : '주말 (토·일)';
+  else if (r.rule === 'weekly') {
+    const days = Array.isArray(r.weekdays) && r.weekdays.length ? r.weekdays : [Number(r.weekday) || 0];
+    const dl = days.map((d) => WEEKDAY_KO[d]).join('·');
+    base = days.length === 7 ? (n > 1 ? `${n}주마다 매일` : '매일') : n > 1 ? `${n}주마다 ${dl}요일` : `매주 ${dl}요일`;
+  } else if (r.rule === 'monthly') base = n > 1 ? `${n}개월마다 ${r.dayOfMonth || 1}일` : `매월 ${r.dayOfMonth || 1}일`;
+  else base = r.rule;
+  const parts = [base];
+  if (r.startDate) parts.push(`${r.startDate}부터`);
+  if (r.endDate) parts.push(`~${r.endDate}`);
+  if (r.count) parts.push(`총 ${r.count}회`);
+  if (Array.isArray(r.exceptions) && r.exceptions.length) parts.push(`건너뜀 ${r.exceptions.length}일`);
+  return parts.join(' · ');
 }
 
 function repeatHTML(st) {
   const catMap = new Map(st.categories.map((c) => [c.id, c]));
   const fallback = st.categories[st.categories.length - 1];
+  const today = todayKey();
+  const todayIdx = (parseKey(today).getDay() + 6) % 7;
   const list = st.recurrences.length ? `<ul class="rec-list">${st.recurrences.map((r) => {
     const c = catMap.get(r.categoryId) || fallback;
+    const color = r.color || c.color;
     return `<li class="rec-item ${r.active ? '' : 'is-off'}">
-      <span class="rec-bar" style="--c:${esc(c.color)}"></span>
+      <span class="rec-bar" style="--c:${esc(color)}"></span>
       <div class="rec-main">
         <span class="rec-title">${esc(r.title)}</span>
-        <span class="rec-meta">${recRuleText(r)} · ${r.start}–${r.end} · ${esc(c.name)}</span>
+        <span class="rec-meta">${esc(recRuleText(r))} · ${r.start}–${r.end} · ${esc(c.name)}</span>
       </div>
       <label class="switch" title="켜기/끄기"><input type="checkbox" data-act="toggle-rec" data-id="${esc(r.id)}" ${r.active ? 'checked' : ''}><span class="switch-track"><span class="switch-thumb"></span></span></label>
       <button class="icon-btn icon-btn-sm" type="button" data-act="del-rec" data-id="${esc(r.id)}" aria-label="규칙 삭제">${icon('trash', 15)}</button>
     </li>`;
-  }).join('')}</ul>` : `<div class="empty-block">${icon('repeat', 26)}<strong>반복 규칙이 없습니다</strong><span>학원, 운동, 독서처럼 매주 반복되는 일정을 규칙으로 만들어 두세요.</span></div>`;
+  }).join('')}</ul>` : `<div class="empty-block">${icon('repeat', 26)}<strong>반복 규칙이 없습니다</strong><span>학원, 운동, 독서처럼 반복되는 일정을 간격 · 요일 · 종료 조건 · 예외 날짜까지 구체적으로 정해 두세요.</span></div>`;
 
   return `<div class="manage-grid repeat-grid">
     <section class="panel form-card">
       <div class="panel-head"><span class="overline">RECURRENCE</span><span class="panel-note">반복 일정 규칙</span></div>
       <form class="form" id="recForm" novalidate>
         <label class="field"><span class="field-label">제목</span><input name="title" class="input input-lg" maxlength="120" placeholder="예: 학원 수업" autofocus></label>
-        <label class="field"><span class="field-label">반복</span>
-          <select name="rule" class="input select" id="recRule">
-            <option value="weekly">매주</option>
-            <option value="weekdays">평일 (월~금)</option>
-            <option value="weekends">주말 (토·일)</option>
-            <option value="daily">매일</option>
-            <option value="monthly">매월</option>
-          </select>
-        </label>
         <div class="field-row cols-2">
-          <label class="field" id="recWeekdayField"><span class="field-label">요일</span><select name="weekday" class="input select">${WEEKDAY_KO.map((w, i) => `<option value="${i}">${w}요일</option>`).join('')}</select></label>
-          <label class="field is-hidden" id="recDomField"><span class="field-label">매월 며칠</span><input name="dayOfMonth" class="input" type="number" min="1" max="31" value="1"></label>
+          <label class="field"><span class="field-label">반복 주기</span>
+            <select name="rule" class="input select" id="recRule">
+              <option value="weekly">매주 (요일 선택)</option>
+              <option value="weekdays">평일 (월~금)</option>
+              <option value="weekends">주말 (토·일)</option>
+              <option value="daily">매일</option>
+              <option value="monthly">매월</option>
+            </select>
+          </label>
+          <label class="field"><span class="field-label">반복 간격</span>
+            <div class="input-suffix"><input name="interval" class="input" type="number" min="1" max="99" value="1" inputmode="numeric"><span id="recIntervalUnit">주마다</span></div>
+          </label>
+        </div>
+        <div class="field" id="recWeekdaysField">
+          <span class="field-label">요일 (여러 개 선택)</span>
+          <div class="day-picker" id="recWeekdays">${WEEKDAY_KO.map((w, i) => `<label class="day-chip" title="${w}요일"><input type="checkbox" name="weekdays" value="${i}" ${i === todayIdx ? 'checked' : ''}><span>${w}</span></label>`).join('')}</div>
+        </div>
+        <label class="field is-hidden" id="recDomField"><span class="field-label">매월 며칠</span><input name="dayOfMonth" class="input" type="number" min="1" max="31" value="1" inputmode="numeric"></label>
+        <div class="field-row cols-2">
+          <label class="field"><span class="field-label">시작 시간</span><input name="start" class="input" type="time" step="300" value="18:00"></label>
+          <label class="field"><span class="field-label">종료 시간</span><input name="end" class="input" type="time" step="300" value="19:00"></label>
         </div>
         <div class="field-row cols-2">
-          <label class="field"><span class="field-label">시작</span><input name="start" class="input" type="time" step="300" value="18:00"></label>
-          <label class="field"><span class="field-label">종료</span><input name="end" class="input" type="time" step="300" value="19:00"></label>
+          <label class="field"><span class="field-label">분류</span><select name="categoryId" class="input select">${catOptions(st.categories, st.categories[0].id)}</select></label>
+          <label class="field"><span class="field-label">시작 날짜</span><input name="startDate" class="input" type="date" value="${today}"></label>
         </div>
-        <label class="field"><span class="field-label">분류</span><select name="categoryId" class="input select">${catOptions(st.categories, st.categories[0].id)}</select></label>
+        <div class="field-row cols-2">
+          <label class="field"><span class="field-label">종료 조건</span>
+            <select name="endType" class="input select" id="recEndType">
+              <option value="none">계속 반복</option>
+              <option value="until">종료 날짜까지</option>
+              <option value="count">총 N회 반복</option>
+            </select>
+          </label>
+          <label class="field is-hidden" id="recEndDateField"><span class="field-label">종료 날짜</span><input name="endDate" class="input" type="date"></label>
+          <label class="field is-hidden" id="recCountField"><span class="field-label">총 횟수</span><div class="input-suffix"><input name="count" class="input" type="number" min="1" max="999" value="10" inputmode="numeric"><span>회</span></div></label>
+        </div>
+        <div class="field">
+          <span class="field-label">예외 날짜 · 건너뛰기 (선택)</span>
+          <div class="exc-add"><input id="recExcInput" class="input" type="date" aria-label="건너뛸 날짜"><button class="btn btn-quiet btn-sm" type="button" id="recExcAdd">${icon('plus', 13)} 추가</button></div>
+          <div class="exc-list" id="recExcList"><span class="exc-empty">예: 시험 날 · 공휴일처럼 빼고 싶은 날</span></div>
+        </div>
         <p class="form-error" id="recError" role="alert"></p>
         <button class="btn btn-primary btn-block" type="submit">${icon('plus', 15)} 반복 규칙 추가</button>
       </form>
@@ -229,8 +270,8 @@ function repeatHTML(st) {
       ${list}
       <div class="apply-box">
         <div>
-          <strong>앞으로 4주 일정으로 펼치기</strong>
-          <p>오늘부터 28일 동안 규칙에 해당하는 날에 일정을 만듭니다. 이미 만든 날은 건너뜁니다.</p>
+          <strong>반복 규칙을 계획표로 펼치기</strong>
+          <p>오늘부터 규칙에 해당하는 날에 일정을 만듭니다(종료 날짜·총 횟수·예외 날짜 반영). 이미 만든 날은 건너뜁니다.</p>
         </div>
         <button class="btn btn-primary" type="button" data-act="apply-rec">${icon('repeat', 15)} 펼치기</button>
       </div>
@@ -388,12 +429,13 @@ function parseDayMon0(k) { const d = parseKey(k); return (d.getDay() + 6) % 7; }
 // ───────────────────────── 렌더 ─────────────────────────
 export function renderManage(root) {
   const st = getState();
-  const tab = ['inbox', 'auto', 'repeat', 'routine', 'dday', 'stats'].includes(ui.manageTab) ? ui.manageTab : 'inbox';
-  const badges = { inbox: st.tasks.length, dday: st.ddays.length };
+  const tab = ['inbox', 'auto', 'repeat', 'lecture', 'routine', 'dday', 'stats'].includes(ui.manageTab) ? ui.manageTab : 'inbox';
+  const badges = { inbox: st.tasks.length, lecture: st.courses.length, dday: st.ddays.length };
   const content = {
     inbox: () => inboxHTML(st),
     auto: () => autoHTML(st, ui.lastAuto),
     repeat: () => repeatHTML(st),
+    lecture: () => lectureHTML(st),
     routine: () => routineHTML(st),
     dday: () => ddayHTML(st),
     stats: () => statsHTML(st),
@@ -431,6 +473,7 @@ export function renderManage(root) {
 
   animateRings(root);
   for (const n of root.querySelectorAll('[data-count]')) countUp(n, Number(n.dataset.count), { suffix: n.dataset.suffix || '' });
+  if (tab === 'lecture') bindLecture(root);
   bindManage(root, tab);
 }
 
@@ -507,17 +550,55 @@ function bindManage(root, tab) {
     }
   });
 
-  root.addEventListener('input', (e) => {
-    const t = e.target;
-    if (t.id === 'recRule') {
-      const wd = root.querySelector('#recWeekdayField');
-      const dm = root.querySelector('#recDomField');
-      if (wd && dm) {
-        wd.classList.toggle('is-hidden', t.value !== 'weekly');
-        dm.classList.toggle('is-hidden', t.value !== 'monthly');
-      }
+  // 반복 규칙 폼: 주기·간격·종료 조건·예외 날짜에 따라 필드 표시 갱신
+  let recExceptions = [];
+  const recFormEl = root.querySelector('#recForm');
+  const recExcList = root.querySelector('#recExcList');
+  const syncRecFields = () => {
+    if (!recFormEl) return;
+    const rule = recFormEl.elements.rule.value;
+    const wd = root.querySelector('#recWeekdaysField');
+    const dm = root.querySelector('#recDomField');
+    const unit = root.querySelector('#recIntervalUnit');
+    if (wd) wd.classList.toggle('is-hidden', rule !== 'weekly');
+    if (dm) dm.classList.toggle('is-hidden', rule !== 'monthly');
+    if (unit) unit.textContent = rule === 'daily' ? '일마다' : rule === 'monthly' ? '개월마다' : '주마다';
+    const endType = recFormEl.elements.endType.value;
+    const ed = root.querySelector('#recEndDateField');
+    const cf = root.querySelector('#recCountField');
+    if (ed) ed.classList.toggle('is-hidden', endType !== 'until');
+    if (cf) cf.classList.toggle('is-hidden', endType !== 'count');
+  };
+  const renderRecExceptions = () => {
+    if (!recExcList) return;
+    recExcList.innerHTML = recExceptions.length
+      ? recExceptions.slice().sort().map((d) => `<span class="exc-chip">${icon('skip', 11)}<span>${esc(d)}</span><button type="button" data-del-exc="${esc(d)}" aria-label="${esc(d)} 빼기">${icon('x', 11)}</button></span>`).join('')
+      : '<span class="exc-empty">예: 시험 날 · 공휴일처럼 빼고 싶은 날</span>';
+  };
+  if (recFormEl) {
+    recFormEl.elements.rule.addEventListener('change', syncRecFields);
+    recFormEl.elements.endType.addEventListener('change', syncRecFields);
+    const excInput = root.querySelector('#recExcInput');
+    const excAdd = root.querySelector('#recExcAdd');
+    if (excAdd && excInput) {
+      excAdd.addEventListener('click', () => {
+        const d = excInput.value;
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) return;
+        if (!recExceptions.includes(d)) recExceptions.push(d);
+        excInput.value = '';
+        renderRecExceptions();
+      });
     }
-  });
+    if (recExcList) {
+      recExcList.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-del-exc]');
+        if (!btn) return;
+        recExceptions = recExceptions.filter((d) => d !== btn.dataset.delExc);
+        renderRecExceptions();
+      });
+    }
+    syncRecFields();
+  }
 
   // 자동 배치 실행
   const runBtn = root.querySelector('#runAutoBtn');
@@ -562,12 +643,32 @@ function bindManage(root, tab) {
       if (!Number.isFinite(s) || !Number.isFinite(en)) { errEl.textContent = '시작·종료 시간을 입력해 주세요.'; return; }
       if (en <= s) { errEl.textContent = '종료 시간은 시작 시간보다 늦어야 합니다.'; return; }
       const rule = recForm.elements.rule.value;
+      const interval = Math.max(1, Math.min(99, Math.round(Number(recForm.elements.interval.value) || 1)));
+      const startDate = recForm.elements.startDate.value;
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate)) { errEl.textContent = '시작 날짜를 선택해 주세요.'; return; }
       const rec = {
-        id: uid('rec'), title, rule, start: recForm.elements.start.value, end: recForm.elements.end.value,
+        id: uid('rec'), title, rule, interval, startDate, start: recForm.elements.start.value, end: recForm.elements.end.value,
         categoryId: recForm.elements.categoryId.value, active: true, createdAt: new Date().toISOString(),
       };
-      if (rule === 'weekly') rec.weekday = Number(recForm.elements.weekday.value) || 0;
+      if (rule === 'weekly') {
+        const days = [...recForm.querySelectorAll('input[name="weekdays"]:checked')].map((c) => Number(c.value)).sort((a, b) => a - b);
+        if (!days.length) { errEl.textContent = '요일을 하나 이상 선택해 주세요.'; return; }
+        rec.weekdays = days;
+        rec.weekday = days[0];
+      }
       if (rule === 'monthly') rec.dayOfMonth = Math.max(1, Math.min(31, Number(recForm.elements.dayOfMonth.value) || 1));
+      const endType = recForm.elements.endType.value;
+      if (endType === 'until') {
+        const endDate = recForm.elements.endDate.value;
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(endDate)) { errEl.textContent = '종료 날짜를 선택해 주세요.'; return; }
+        if (endDate < startDate) { errEl.textContent = '종료 날짜는 시작 날짜보다 빠를 수 없습니다.'; return; }
+        rec.endDate = endDate;
+      } else if (endType === 'count') {
+        const count = Math.max(1, Math.min(999, Math.round(Number(recForm.elements.count.value) || 0)));
+        if (!count) { errEl.textContent = '총 반복 횟수를 입력해 주세요.'; return; }
+        rec.count = count;
+      }
+      if (recExceptions.length) rec.exceptions = [...new Set(recExceptions)].sort();
       commit((d) => { d.recurrences.push(rec); }, { label: '반복 규칙 추가' });
       toast('반복 규칙을 추가했습니다', { actionLabel: '되돌리기', onAction: () => { const l = undo(); if (l) toast(`되돌림 · ${l}`); } });
     });

@@ -146,5 +146,21 @@ export function catDot(color) {
   return `<span class="dot" style="--c:${esc(color)}"></span>`;
 }
 
+/** 범례 색상 필터: 선택한 색과 다른 항목을 부드럽게 흐리게(dim) 한다 */
+export function paintColorFilter(root, filter, itemSel = '.block') {
+  const f = filter ? String(filter).toLowerCase() : null;
+  root.querySelectorAll(itemSel).forEach((el) => {
+    const c = String(el.dataset.color || '').toLowerCase();
+    const dim = !!f && c !== f;
+    el.classList.toggle('is-dim', dim);
+    el.classList.toggle('is-hi', !!f && !dim);
+  });
+  root.querySelectorAll('[data-legend]').forEach((b) => {
+    const on = !!f && String(b.dataset.legend || '').toLowerCase() === f;
+    b.classList.toggle('is-active', on);
+    b.setAttribute('aria-pressed', on ? 'true' : 'false');
+  });
+}
+
 /** 날짜 키 → 요일 인덱스 색상 등 공용 상수 */
 export const PRIORITY_LABEL = { 1: '높음', 2: '보통', 3: '낮음' };
