@@ -1,0 +1,21 @@
+{
+  "name": "plan-desk",
+  "version": "1.0.0",
+  "description": "PLAN DESK — 미니멀 럭셔리 계획표 (일간 타임테이블 · 주간 보드 · 월간 캘린더 · 자동 배치 · 루틴 · D-DAY · 집중 타이머)",
+  "type": "module",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test/run-tests.mjs",
+    "e2e": "node test/e2e.mjs"
+  },
+  "engines": { "node": ">=18" },
+  "dependencies": {
+    "express": "^4.19.2",
+    "pg": "^8.13.1"
+  },
+  "devDependencies": {
+    "@neondatabase/serverless": "^1.2.2"
+  },
+  "license": "MIT"
+}
